@@ -536,6 +536,22 @@ public interface HttpURI
                 ((c >= '0') && (c <= '9')));
         }
 
+        // RFC 3986: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+        private static void validateScheme(String scheme)
+        {
+            if (scheme.isEmpty())
+                throw new IllegalArgumentException("Bad scheme");
+            for (int i = 0; i < scheme.length(); i++)
+            {
+                char c = scheme.charAt(i);
+                boolean valid = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+                if (!valid && i > 0)
+                    valid = (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.';
+                if (!valid)
+                    throw new IllegalArgumentException("Bad scheme");
+            }
+        }
+
         private static boolean isUnreserved(char c)
         {
             return (((c >= 'a') && (c <= 'z')) || // ALPHA (lower)
@@ -1129,7 +1145,8 @@ public interface HttpURI
                         switch (c)
                         {
                             case ':':
-                                // must have been a scheme
+                                // must have been a scheme — validate before accepting
+                                validateScheme(uri.substring(mark, i));
                                 _scheme = uri.substring(mark, i);
                                 // Start again with scheme set
                                 state = State.START;
@@ -1260,23 +1277,53 @@ public interface HttpURI
                             case '/':
                                 throw new IllegalArgumentException("No closing ']' for ipv6 in " + uri);
                             case ']':
-                                c = uri.charAt(++i);
+                            {
+                                // Include the ']' in the host string, then peek at the next char.
+                                i++;
                                 _host = uri.substring(mark, i);
+                                if (i >= end)
+                                {
+                                    // URI ends immediately after IPv6 address — empty path.
+                                    pathMark = mark = i;
+                                    segment = i;
+                                    state = State.PATH;
+                                    break;
+                                }
+                                c = uri.charAt(i);
                                 if (c == ':')
                                 {
                                     mark = i + 1;
                                     state = State.PORT;
                                 }
-                                else
+                                else if (c == '/')
                                 {
                                     pathMark = mark = i;
+                                    segment = i + 1;
                                     state = State.PATH;
                                 }
+                                else if (c == '?')
+                                {
+                                    _path = "";
+                                    mark = i + 1;
+                                    state = State.QUERY;
+                                }
+                                else if (c == '#')
+                                {
+                                    _path = "";
+                                    mark = i + 1;
+                                    state = State.FRAGMENT;
+                                }
+                                else
+                                {
+                                    throw new IllegalArgumentException("Bad authority");
+                                }
                                 break;
+                            }
                             case ':':
                                 break;
                             default:
-                                if (!isHexDigit(c))
+                                // Allow dots for IPv4-mapped IPv6 addresses (e.g. ::ffff:192.168.1.1)
+                                if (!isHexDigit(c) && c != '.')
                                     throw new IllegalArgumentException("Bad authority");
                                 break;
                         }
@@ -1300,6 +1347,29 @@ public interface HttpURI
                             pathMark = mark = i;
                             segment = i + 1;
                             state = State.PATH;
+                        }
+                        else if (c == '?')
+                        {
+                            // '?' is a gen-delimiter that terminates the authority and starts the
+                            // query.  Align with browser delimiter priority (CVE-2025-11143).
+                            _port = TypeUtil.parseInt(uri, mark, i - mark, 10);
+                            _path = "";
+                            mark = i + 1;
+                            state = State.QUERY;
+                        }
+                        else if (c == '#')
+                        {
+                            // '#' terminates the authority and starts the fragment (CVE-2025-11143).
+                            _port = TypeUtil.parseInt(uri, mark, i - mark, 10);
+                            _path = "";
+                            mark = i + 1;
+                            state = State.FRAGMENT;
+                        }
+                        else if (!isUnreservedPctEncodedOrSubDelim(c) && c != ':')
+                        {
+                            // Characters not valid in either a port number or userinfo
+                            // (space, control chars, etc.) must be rejected (CVE-2024-6763).
+                            throw new IllegalArgumentException("Bad authority");
                         }
                         break;
                     }

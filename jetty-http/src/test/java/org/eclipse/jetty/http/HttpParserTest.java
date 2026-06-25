@@ -1201,6 +1201,67 @@ public class HttpParserTest
     }
 
     @Test
+    public void testChunkExtCrlfInQuotedString()
+    {
+        // CVE-2026-2332: CRLF inside a quoted chunk extension value must be rejected (HTTP request smuggling).
+        // earlyEOF() is called (not badMessage()) because _headerComplete is true when chunk body parsing fails.
+        ByteBuffer buffer = BufferUtil.toBuffer(
+            "POST /chunk HTTP/1.1\r\n" +
+                "Host: localhost\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "\r\n" +
+                "1;a=\"foo\r\nbar\"\r\n" +
+                "X\r\n" +
+                "0\r\n" +
+                "\r\n");
+        HttpParser.RequestHandler handler = new Handler();
+        HttpParser parser = new HttpParser(handler);
+        parseAll(parser, buffer);
+        assertTrue(_early);
+        assertNull(_content);
+    }
+
+    @Test
+    public void testChunkExtQuotedStringValid()
+    {
+        // Chunk extension with a valid quoted-string (no embedded CRLF) must still be accepted.
+        ByteBuffer buffer = BufferUtil.toBuffer(
+            "POST /chunk HTTP/1.1\r\n" +
+                "Host: localhost\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "\r\n" +
+                "1;a=\"foobar\"\r\n" +
+                "X\r\n" +
+                "0\r\n" +
+                "\r\n");
+        HttpParser.RequestHandler handler = new Handler();
+        HttpParser parser = new HttpParser(handler);
+        parseAll(parser, buffer);
+        assertNull(_bad);
+        assertEquals("X", _content);
+    }
+
+    @Test
+    public void testChunkExtQuotedStringEscapedQuote()
+    {
+        // Chunk extension with an escaped quote inside a quoted-string must not confuse quoted-string tracking.
+        ByteBuffer buffer = BufferUtil.toBuffer(
+            "POST /chunk HTTP/1.1\r\n" +
+                "Host: localhost\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "\r\n" +
+                "1;a=\"foo\\\"bar\"\r\n" +
+                "X\r\n" +
+                "0\r\n" +
+                "\r\n");
+        HttpParser.RequestHandler handler = new Handler();
+        HttpParser parser = new HttpParser(handler);
+        parseAll(parser, buffer);
+        assertNull(_bad);
+        assertEquals("X", _content);
+    }
+
+    @Test
     public void testMultiParse()
     {
         ByteBuffer buffer = BufferUtil.toBuffer(

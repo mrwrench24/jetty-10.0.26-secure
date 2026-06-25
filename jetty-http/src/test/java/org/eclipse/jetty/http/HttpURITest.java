@@ -911,7 +911,10 @@ public class HttpURITest
             "https://user @host.com/",
             "https://user#@host.com/",
             "https://[notIpv6]/",
-            "https://bad[0::1::2::3::4]/"
+            "https://bad[0::1::2::3::4]/",
+            // CVE-2024-6763 / CVE-2025-11143: space and other non-userinfo chars in port position.
+            "http://trusted: @evil.com/",
+            "http://trusted:80 @evil.com/"
         );
     }
 
@@ -920,5 +923,78 @@ public class HttpURITest
     public void testBadAuthority(String uri)
     {
         assertThrows(IllegalArgumentException.class, () -> HttpURI.from(uri));
+    }
+
+    /**
+     * CVE-2025-11143: '#' and '?' in the port position terminate the authority and begin the
+     * fragment/query respectively (matching browser delimiter priority).  The host must be the
+     * part *before* the port, not anything smuggled after the delimiter.
+     */
+    @Test
+    public void testPortDelimiterPriority()
+    {
+        // '#' after a valid port — authority terminates, '@evil.com/' becomes the fragment.
+        HttpURI uri = HttpURI.from("http://trusted:80#@evil.com/");
+        assertEquals("trusted", uri.getHost());
+        assertEquals(80, uri.getPort());
+        assertEquals("", uri.getPath());
+        assertEquals("@evil.com/", uri.getFragment());
+
+        // '?' after a valid port — authority terminates, '@evil.com/' becomes the query.
+        uri = HttpURI.from("http://trusted:80?@evil.com/");
+        assertEquals("trusted", uri.getHost());
+        assertEquals(80, uri.getPort());
+        assertEquals("", uri.getPath());
+        assertEquals("@evil.com/", uri.getQuery());
+
+        // Empty port + '#' — authority terminates; host is still "trusted", not "evil.com".
+        uri = HttpURI.from("http://trusted:#@evil.com/");
+        assertEquals("trusted", uri.getHost());
+        assertEquals("@evil.com/", uri.getFragment());
+
+        // Empty port + '?' — same principle for query.
+        uri = HttpURI.from("http://trusted:?@evil.com/");
+        assertEquals("trusted", uri.getHost());
+        assertEquals("@evil.com/", uri.getQuery());
+    }
+
+    public static Stream<String> badSchemes()
+    {
+        return Stream.of(
+            // CVE-2025-11143: Jetty previously accepted invalid scheme characters, diverging
+            // from standard parsers and enabling security-control bypass.
+            "unknown^://host/path",
+            "http^://host/path",
+            "1http://host/path",       // scheme must start with ALPHA
+            "\t://host/path",          // control char as scheme
+            " ://host/path"            // space as scheme
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("badSchemes")
+    public void testBadScheme(String uri)
+    {
+        assertThrows(IllegalArgumentException.class, () -> HttpURI.from(uri));
+    }
+
+    @Test
+    public void testIpv4MappedIpv6()
+    {
+        // CVE-2025-11143: dots in IPv6 brackets were previously rejected, breaking valid
+        // IPv4-mapped IPv6 addresses and causing divergence from other parsers.
+        HttpURI uri = HttpURI.from("http://[::ffff:192.168.1.1]/path");
+        assertEquals("[::ffff:192.168.1.1]", uri.getHost());
+        assertEquals("/path", uri.getPath());
+    }
+
+    @Test
+    public void testIpv6NoPath()
+    {
+        // CVE-2025-11143: URI ending immediately after ']' previously threw
+        // StringIndexOutOfBoundsException.
+        HttpURI uri = HttpURI.from("http://[::1]");
+        assertEquals("[::1]", uri.getHost());
+        assertEquals("", uri.getPath());
     }
 }

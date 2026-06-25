@@ -245,6 +245,8 @@ public class HttpParser
     private long _contentPosition;
     private int _chunkLength;
     private int _chunkPosition;
+    private boolean _inChunkExtQuotedString;
+    private boolean _inChunkExtEscape;
     private boolean _headResponse;
     private boolean _cr;
     private ByteBuffer _contentChunk;
@@ -1818,6 +1820,11 @@ public class HttpParser
                     switch (t.getType())
                     {
                         case LF:
+                            // RFC 9112: CRLF is not permitted inside a quoted-string chunk extension value.
+                            if (_inChunkExtQuotedString)
+                                throw new BadMessageException(HttpStatus.BAD_REQUEST_400, "Bad chunk extension: CRLF in quoted-string");
+                            _inChunkExtQuotedString = false;
+                            _inChunkExtEscape = false;
                             if (_chunkLength == 0)
                             {
                                 setState(State.TRAILER);
@@ -1828,7 +1835,19 @@ public class HttpParser
                                 setState(State.CHUNK);
                             break;
                         default:
-                            break; // TODO review
+                            if (_inChunkExtEscape)
+                            {
+                                _inChunkExtEscape = false;
+                            }
+                            else if (t.getChar() == '"')
+                            {
+                                _inChunkExtQuotedString = !_inChunkExtQuotedString;
+                            }
+                            else if (_inChunkExtQuotedString && t.getChar() == '\\')
+                            {
+                                _inChunkExtEscape = true;
+                            }
+                            break;
                     }
                     break;
                 }
@@ -1917,6 +1936,8 @@ public class HttpParser
         _headerBytes = 0;
         _parsedHost = null;
         _headerComplete = false;
+        _inChunkExtQuotedString = false;
+        _inChunkExtEscape = false;
     }
 
     public void servletUpgrade()
